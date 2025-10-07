@@ -40,7 +40,7 @@ if source == "🐦 Twitter (X)":
     st.subheader("🐦 Twitter Data Collector")
     bearer_token = st.text_input("Enter Twitter Bearer Token:", type="password")
     query = st.text_input("Enter Search Keyword or Hashtag:")
-    limit = st.slider("Number of Tweets", 10, 100, 20)
+    limit = st.number_input("Number of Tweets (up to 1000, API limits apply):", min_value=1, max_value=1000, value=20, step=1)
 
     if st.button("Fetch Twitter Data"):
         if not bearer_token or not query:
@@ -48,18 +48,20 @@ if source == "🐦 Twitter (X)":
         else:
             try:
                 client = tweepy.Client(bearer_token=bearer_token)
-                tweets = client.search_recent_tweets(
+                # Use Paginator for unlimited fetching up to limit
+                tweets = tweepy.Paginator(
+                    client.search_recent_tweets,
                     query=query,
-                    max_results=limit,
-                    tweet_fields=["text", "created_at", "author_id"]
-                )
+                    tweet_fields=["text", "created_at", "author_id"],
+                    max_results=100  # Max per page
+                ).flatten(limit=int(limit))
 
-                if not tweets.data:
+                if not tweets:
                     st.warning("No tweets found!")
                 else:
                     data = [
                         {"Tweet": t.text, "Author ID": t.author_id, "Created At": t.created_at}
-                        for t in tweets.data
+                        for t in tweets
                     ]
                     df = pd.DataFrame(data)
                     st.dataframe(df)
@@ -80,7 +82,7 @@ elif source == "📺 YouTube":
         st.subheader("📺 YouTube Data Collector")
         api_key = st.text_input("Enter YouTube API Key:", type="password")
         search_query = st.text_input("Enter Search Keyword:")
-        max_results = st.slider("Number of Videos", 5, 50, 10)
+        max_results = st.number_input("Number of Videos (up to 500, API limits apply):", min_value=1, max_value=500, value=10, step=1)
 
         if st.button("Fetch YouTube Data"):
             if not api_key or not search_query:
@@ -88,18 +90,33 @@ elif source == "📺 YouTube":
             else:
                 try:
                     youtube = build("youtube", "v3", developerKey=api_key)
-                    request = youtube.search().list(q=search_query, part="snippet", maxResults=max_results)
-                    response = request.execute()
+                    all_data = []
+                    next_page_token = None
+                    remaining = int(max_results)
 
-                    data = [
-                        {
-                            "Title": item["snippet"]["title"],
-                            "Channel": item["snippet"]["channelTitle"],
-                            "Published": item["snippet"]["publishedAt"]
-                        }
-                        for item in response["items"]
-                    ]
-                    df = pd.DataFrame(data)
+                    while remaining > 0:
+                        results_per_request = min(50, remaining)  # Max 50 per request
+                        request = youtube.search().list(
+                            q=search_query,
+                            part="snippet",
+                            maxResults=results_per_request,
+                            pageToken=next_page_token
+                        )
+                        response = request.execute()
+
+                        for item in response["items"]:
+                            all_data.append({
+                                "Title": item["snippet"]["title"],
+                                "Channel": item["snippet"]["channelTitle"],
+                                "Published": item["snippet"]["publishedAt"]
+                            })
+
+                        next_page_token = response.get("nextPageToken")
+                        remaining -= results_per_request
+                        if not next_page_token:
+                            break
+
+                    df = pd.DataFrame(all_data)
                     st.dataframe(df)
                     csv = df.to_csv(index=False).encode('utf-8')
                     st.download_button("⬇️ Download CSV", csv, "youtube_data.csv", "text/csv")
@@ -115,7 +132,7 @@ elif source == "👾 Reddit":
     client_secret = st.text_input("Client Secret:", type="password")
     user_agent = st.text_input("User Agent (e.g., myapp:1.0):")
     subreddit_name = st.text_input("Enter Subreddit Name:")
-    limit = st.slider("Number of Posts", 10, 100, 20)
+    limit = st.number_input("Number of Posts (up to 1000):", min_value=1, max_value=1000, value=20, step=1)
 
     if st.button("Fetch Reddit Data"):
         if not all([client_id, client_secret, user_agent, subreddit_name]):
@@ -126,7 +143,7 @@ elif source == "👾 Reddit":
                 subreddit = reddit.subreddit(subreddit_name)
                 posts = [
                     {"Title": post.title, "Score": post.score, "URL": post.url}
-                    for post in subreddit.hot(limit=limit)
+                    for post in subreddit.hot(limit=int(limit))
                 ]
                 df = pd.DataFrame(posts)
                 st.dataframe(df)
@@ -143,12 +160,13 @@ elif source == "👾 Reddit":
 elif source == "📚 Wikipedia":
     st.subheader("📚 Wikipedia Data Collector")
     query = st.text_input("Enter Topic:")
+    sentences = st.number_input("Number of Sentences in Summary (up to 50):", min_value=1, max_value=50, value=10, step=1)
     if st.button("Fetch Wikipedia Data"):
         if not query:
             st.warning("Please enter a topic!")
         else:
             try:
-                content = wikipedia.summary(query, sentences=10)
+                content = wikipedia.summary(query, sentences=int(sentences))
                 st.text_area("Wikipedia Summary", content, height=300)
                 df = pd.DataFrame([[query, content]], columns=["Topic", "Summary"])
                 csv = df.to_csv(index=False).encode('utf-8')
@@ -193,12 +211,13 @@ elif source == "📊 Kaggle Datasets":
 # ------------------------------------------------------------------
 elif source == "🤗 Hugging Face Datasets":
     st.subheader("🤗 Hugging Face Public Dataset Collector")
+    list_limit = st.number_input("Number of Top Datasets to List (up to 100):", min_value=1, max_value=100, value=10, step=1)
     dataset_name = st.text_input("Enter Dataset Name (e.g., imdb, glue, wikipedia):")
 
     if st.button("List Top Datasets"):
         try:
-            datasets = list(list_datasets(limit=10))
-            st.write("### Top 10 Hugging Face Datasets:")
+            datasets = list(list_datasets(limit=int(list_limit)))
+            st.write(f"### Top {list_limit} Hugging Face Datasets:")
             for d in datasets:
                 st.write(f"- **{d.id}** (Downloads: {d.downloads or 'N/A'})")
         except Exception as e:
@@ -224,26 +243,42 @@ elif source == "🤗 Hugging Face Datasets":
 elif source == "💻 GitHub Repositories":
     st.subheader("💻 GitHub Repositories Collector")
     user = st.text_input("Enter GitHub Username:")
+    repo_limit = st.number_input("Number of Repositories (up to 500):", min_value=1, max_value=500, value=50, step=1)
     if st.button("Fetch Repositories"):
         if not user:
             st.warning("Please enter a GitHub username!")
         else:
             try:
-                url = f"https://api.github.com/users/{user}/repos"
-                response = requests.get(url)
-                response.raise_for_status()  # Raise if HTTP error
-                data = response.json()
+                all_repos = []
+                page = 1
+                per_page = 100  # Max per page
+                remaining = int(repo_limit)
 
-                if isinstance(data, dict) and "message" in data:
-                    st.error(f"GitHub Error: {data['message']}")
-                else:
-                    df = pd.DataFrame([
+                while remaining > 0:
+                    params = {"per_page": min(per_page, remaining), "page": page}
+                    url = f"https://api.github.com/users/{user}/repos"
+                    response = requests.get(url, params=params)
+                    response.raise_for_status()
+                    data = response.json()
+
+                    if isinstance(data, dict) and "message" in data:
+                        st.error(f"GitHub Error: {data['message']}")
+                        break
+
+                    new_repos = [
                         {"Repo Name": r["name"], "Stars": r["stargazers_count"], "Language": r["language"]}
-                        for r in data[:50]  # Limit to 50 to avoid overload
-                    ])
-                    st.dataframe(df)
-                    csv = df.to_csv(index=False).encode('utf-8')
-                    st.download_button("⬇️ Download CSV", csv, "github_data.csv", "text/csv")
+                        for r in data
+                    ]
+                    all_repos.extend(new_repos)
+                    remaining -= len(new_repos)
+                    page += 1
+                    if not data:  # No more repos
+                        break
+
+                df = pd.DataFrame(all_repos[:int(repo_limit)])  # Ensure exact limit
+                st.dataframe(df)
+                csv = df.to_csv(index=False).encode('utf-8')
+                st.download_button("⬇️ Download CSV", csv, "github_data.csv", "text/csv")
             except requests.exceptions.RequestException as e:
                 st.error(f"❌ HTTP Error: {e}")
             except Exception as e:
